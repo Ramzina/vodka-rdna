@@ -9,8 +9,9 @@
 #   2. Installs the verified Microsoft SDK d3dcompiler_47.dll beside vodka.exe
 #   3. Downloads VODKA's replacement shaders (shader-replace/) from skuza-oss/vodka
 #   4. Downloads AMD FidelityFX (FSR upscaler + frame generation) into fsr/
-#   5. Optionally downloads SDL3 for controller support (--with-sdl)
-#   6. Generates play-linux.sh in the release folder
+#   5. Downloads Intel XeSS SDK 3.0.2 (libxess/libxell, used by FSR frame generation) into xess/
+#   6. Optionally downloads SDL3 for controller support (--with-sdl)
+#   7. Generates play-linux.sh in the release folder
 #
 # No PowerShell, no WebView2 launcher: we use the same CLI path play.ps1 uses.
 set -euo pipefail
@@ -48,23 +49,30 @@ FSR_BASE='https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8
 
 # --- helpers ---------------------------------------------------------------
 die() { echo "ERROR: $*" >&2; exit 1; }
-need() { command -v "$1" >/dev/null 2>&1 || die "Missing '$1'. On CachyOS: sudo pacman -S $2"; }
-sha_ok() { # file sha
-    [[ $(sha256sum -- "$1" | cut -d' ' -f1) == ${2,,} ]] || die "SHA-256 mismatch for $1"
+need() { # command package — the same package name on Arch, Debian and Fedora
+    command -v "$1" >/dev/null 2>&1 || die "Missing '$1' — install it (Arch/CachyOS: sudo pacman -S $2; Debian/Ubuntu: sudo apt install $2; Fedora: sudo dnf install $2)"
 }
+# sha_is FILE PIN — returns 0 when FILE's SHA-256 equals PIN (case-insensitive), 1 otherwise.
+# It never exits on its own; callers decide whether a mismatch is fatal or means re-download.
+sha_is() {
+    [[ $(sha256sum -- "$1" 2>/dev/null | cut -d' ' -f1) == "${2,,}" ]]
+}
+# sha_ok FILE PIN — like sha_is, but exits on mismatch (for files this script just produced).
+sha_ok() { sha_is "$1" "$2" || die "SHA-256 mismatch for $1"; }
 # Verify SHA-512 of $1 against the pinned value $2 (used for the GE-Proton tarball).
-sha512_ok() {
+sha512_is() {
     local sum want51
-    sum=$(sha512sum "$1"); sum=${sum%% *}
+    sum=$(sha512sum "$1" 2>/dev/null) || return 1
+    sum=${sum%% *}
     want51=$(printf '%s' "$2" | tr 'A-F' 'a-f')
-    if [[ $sum != "$want51" ]]; then
-        die "SHA-512 check failed for $1: expected $want51, actual $sum"
-    fi
+    [[ $sum == "$want51" ]]
 }
+sha512_ok() { sha512_is "$1" "$2" || die "SHA-512 check failed for $1"; }
 download() { # [-b] url dest [expected-sha]; -b prints body to stdout
     if [[ ${1:-} == -b ]]; then curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' "$2" || die "download failed: $2"; return; fi
     local url=$1 dest=$2 sha=${3:-}
-    if [[ -n $sha && -f $dest ]]; then sha_ok "$dest" "$sha" && return 0; fi
+    # Keep an existing file only when it matches the pinned hash; a stale or corrupt copy is re-downloaded.
+    if [[ -n $sha && -f $dest ]] && sha_is "$dest" "$sha"; then return 0; fi
     echo "  downloading $(basename "$dest")"
     curl -fL --retry 3 --proto '=https' --proto-redir '=https' -o "$dest.part" "$url" || die "download failed: $url"
     if [[ -n $sha ]]; then sha_ok "$dest.part" "$sha"; fi
@@ -97,9 +105,10 @@ else
     # GE-Proton is published by GloriousEggroll at proton-ge-custom; URL and hash are pinned above.
     url="https://github.com/GloriousEggroll/proton-ge-custom/releases/download/$GEP_TAG/${GEP_TAG}-x86_64.tar.gz"
     dest="$CACHE/$(basename "$url")"
-    if [[ -f $dest ]]; then
-        sha512_ok "$dest" "$GEP_SHA512"   # a cached copy must still match the pinned hash
-    else
+    # A cached tarball is reused only when it still matches the pinned hash; a corrupt or stale
+    # copy is re-downloaded instead of stopping setup.
+    if [[ ! -f $dest ]] || ! sha512_is "$dest" "$GEP_SHA512"; then
+        [[ -f $dest ]] && echo "  cached tarball failed the SHA-512 check — re-downloading"
         echo "  fetching $(basename "$url")"
         curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o "${dest}.part" "$url" || die "cannot download $GEP_TAG from GitHub"
         sha512_ok "${dest}.part" "$GEP_SHA512"
@@ -130,7 +139,9 @@ if [[ -x $GEP_DIR/proton ]]; then PROTON_BIN="$GEP_DIR/proton"; else PROTON_BIN=
 echo "  launcher: $PROTON_BIN"
 
 # --- 2. Wine prefix (initialized with GE-Proton's own wine) -----------------
-STEAM_CLIENT_DIR="$ROOT/steam-client"   # dummy dir; this Proton build needs the env var set even without Steam
+# Dummy dir under the compat data (the same default play-linux.sh uses); this Proton build
+# needs the env var set even without Steam.
+STEAM_CLIENT_DIR="$COMPATDATA/steam-client"
 echo "== Wine prefix =="
 mkdir -p -- "$COMPATDATA" "$STEAM_CLIENT_DIR"
 if [[ ! -f $PREFIX/system.reg ]]; then
@@ -152,9 +163,16 @@ CAB_URL='https://download.microsoft.com/download/38ab8f6d-3676-4860-ae84-3361308
 CAB_SHA=d951f1eefc051643ed28a0ba8bee804097bb9d6e7ee309d5c1be04f8272c0486
 MEMBER=fil3585cb2ea5db13cc0838f8d06b5c9679
 DLL_SHA=3e56c1a0867aa04cbca948b3664fcac5d51275865cd044a45a3fd6ce636ee914
-if [[ -f $BIN/d3dcompiler_47.dll ]] && sha_ok "$BIN/d3dcompiler_47.dll" "$DLL_SHA"; then
-    echo "  already present and verified"
-else
+dll_present=0
+if [[ -f $BIN/d3dcompiler_47.dll ]]; then
+    if sha_is "$BIN/d3dcompiler_47.dll" "$DLL_SHA"; then
+        echo "  already present and verified"
+        dll_present=1
+    else
+        echo "  existing d3dcompiler_47.dll does not match the pinned hash — replacing it"
+    fi
+fi
+if (( dll_present == 0 )); then
     download "$CAB_URL" "$tmp/sdk.cab" "$CAB_SHA"
     cabextract -q -L -F "$MEMBER" -d "$tmp" -- "$tmp/sdk.cab"
     sha_ok "$tmp/$MEMBER" "$DLL_SHA"
@@ -165,7 +183,7 @@ fi
 # --- 4. replacement shaders (from OG VODKA's latest release, like play.ps1) -
 echo "== Replacement shaders (shader-replace/) =="
 fetch_shaders() {
-    local api=$1 meta zip url sums sum_url
+    local api=$1 meta zip url sum_url
     meta=$(curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' "$api" || return 1)
     zip=$(printf '%s' "$meta" | grep -oE '"(browser_download_url|download_url)"[[:space:]]*:[[:space:]]*"[^"]*vodka-win64\.zip"' | head -1 | sed 's/.*:\s*"//; s/"$//')
     sum_url=$(printf '%s' "$meta" | grep -oE '"(browser_download_url|download_url)"[[:space:]]*:[[:space:]]*"[^"]*SHA256SUMS\.txt"' | head -1 | sed 's/.*:\s*"//; s/"$//')
@@ -185,8 +203,10 @@ fetch_shaders() {
         read -r h n _ <<< "$line"
         f=""
         for c in "$tmp/x/shader-replace/$n" "$tmp/x/$n"; do [[ -f $c ]] && { f=$c; break; }; done
-        [[ -n $f ]] || die "pinned shader missing from the upstream release: $n"
-        sha_ok "$f" "$h"
+        # The pinned set is installed on purpose (it is what this build was tested with), so a
+        # drift against the latest skuza-oss/vodka release is reported as such.
+        [[ -n $f ]] || die "pinned shader '$n' is missing from the latest skuza-oss/vodka release. This script installs only what scripts/shader-pack.sha256 pins — if upstream shipped new shaders, update that file to match the current release (see README, Linux)."
+        sha_is "$f" "$h" || die "pinned shader '$n' differs from its SHA-256 in scripts/shader-pack.sha256. The script keeps the pinned set on purpose — if upstream shipped new shaders, update that file to match the current release (see README, Linux)."
     done <<< "$pinlist"
     # Install exactly the pinned set; report anything extra in the release.
     rm -rf -- "$BIN/shader-replace"
@@ -199,7 +219,9 @@ fetch_shaders() {
         cp -f -- "$f" "$BIN/shader-replace/$(basename -- "$n")"
     done <<< "$pinlist"
     extra=$(( $(find "$tmp/x/shader-replace" -type f 2>/dev/null | wc -l) - $(grep -c '^[0-9a-fA-F]\{64\}' <<< "$pinlist") ))
-    (( extra > 0 )) && echo "  note: $extra unpinned files in the release were not installed"
+    if (( extra > 0 )); then
+        echo "  note: $extra unpinned files in the release were not installed"
+    fi
 }
 # An existing shader-replace/ is replaced below; the pinned set is re-verified on every run.
 
@@ -216,7 +238,7 @@ find_pinlist() {
 
 fetch_shaders 'https://api.github.com/repos/skuza-oss/vodka/releases/latest' \
     || die "could not download shaders from GitHub. Re-run with network, or keep the existing shader-replace/."
-n=$(find "$BIN/shader-replace" -name '*.dxil' | wc -l)
+n=$(find "$BIN/shader-replace" -type f | wc -l)
 echo "  installed $n pinned shader files into $BIN/shader-replace (verified against scripts/shader-pack.sha256)"
 
 # --- 5. AMD FidelityFX (FSR) ------------------------------------------------
@@ -232,22 +254,34 @@ echo "  installed into $BIN/fsr"
 echo "== Intel XeSS SDK 3.0.2 =="
 XESS_ZIP='https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip'
 XESS_SHA=88B8A373F30E33F3558A77A93E634F11B8132FC3047EA1A8EDEEAD32B8471990
+# File hashes pinned in get-runtimes.ps1 (Intel XeSS SDK 3.0.2 component).
+XESS_DLL_SHA=251659DD84A3E84DE67C886A4186E01F3ECA49B00641906FE38BB6B807E5D5B7
+XESS_FG_SHA=EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27
+XESS_XELL_SHA=D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7
+XESS_LIC_SHA=784BE42C39A4A4D03CF85D88E15E59D75828FCA773CE45B8DBFFFBD7EAF208DF
 mkdir -p -- "$BIN/xess"
-if [[ -f $BIN/xess/libxess.dll ]] && sha_ok "$BIN/xess/libxess.dll" 251659DD84A3E84DE67C886A4186E01F3ECA49B00641906FE38BB6B807E5D5B7; then
+xess_present=0
+if [[ -f $BIN/xess/libxess.dll && -f $BIN/xess/libxess_fg.dll && -f $BIN/xess/libxell.dll && -f $BIN/xess/LICENSE.txt ]] \
+    && sha_is "$BIN/xess/libxess.dll"   "$XESS_DLL_SHA" \
+    && sha_is "$BIN/xess/libxess_fg.dll" "$XESS_FG_SHA" \
+    && sha_is "$BIN/xess/libxell.dll"   "$XESS_XELL_SHA" \
+    && sha_is "$BIN/xess/LICENSE.txt"   "$XESS_LIC_SHA"; then
     echo "  already present and verified"
+    xess_present=1
 else
+    [[ -f $BIN/xess/libxess.dll ]] && echo "  existing xess/ does not match the pinned hashes — replacing it"
+fi
+if (( xess_present == 0 )); then
     download "$XESS_ZIP" "$tmp/XeSS.zip" "$XESS_SHA"
     rm -rf -- "$tmp/xessx"; mkdir -p -- "$tmp/xessx"
     unzip -q -o "$tmp/XeSS.zip" 'bin/*' 'LICENSE.txt' -d "$tmp/xessx" || die "cannot extract XeSS SDK zip"
-    sha_ok "$tmp/xessx/bin/libxess.dll"   251659DD84A3E84DE67C886A4186E01F3ECA49B00641906FE38BB6B807E5D5B7
-    sha_ok "$tmp/xessx/bin/libxess_fg.dll" EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27
-    sha_ok "$tmp/xessx/bin/libxell.dll"   D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7
-    sha_ok "$tmp/xessx/LICENSE.txt"       784BE42C39A4A4D03CF85D88E15E59D75828FCA773CE45B8DBFFFBD7EAF208DF
+    sha_ok "$tmp/xessx/bin/libxess.dll"   "$XESS_DLL_SHA"
+    sha_ok "$tmp/xessx/bin/libxess_fg.dll" "$XESS_FG_SHA"
+    sha_ok "$tmp/xessx/bin/libxell.dll"   "$XESS_XELL_SHA"
+    sha_ok "$tmp/xessx/LICENSE.txt"       "$XESS_LIC_SHA"
     cp -f -- "$tmp/xessx/bin/libxess.dll" "$tmp/xessx/bin/libxess_fg.dll" "$tmp/xessx/bin/libxell.dll" "$BIN/xess/"
     cp -f -- "$tmp/xessx/LICENSE.txt" "$BIN/xess/LICENSE.txt"
-    # some VODKA builds resolve the XeSS DLLs from the FSR folder; keep a copy there too
-    cp -f -- "$tmp/xessx/bin/libxess.dll" "$tmp/xessx/bin/libxess_fg.dll" "$tmp/xessx/bin/libxell.dll" "$BIN/fsr/"
-    echo "  installed into $BIN/xess (and copied into $BIN/fsr)"
+    echo "  installed into $BIN/xess"
 fi
 
 # --- 6. SDL3 (optional) ------------------------------------------------------
@@ -259,10 +293,15 @@ if ((WITH_SDL)); then
     unzip -q -o "$tmp/sdl3.zip" -d "$tmp/x"
     dll=$(find "$tmp/x" -name SDL3.dll | head -1)
     [[ -n $dll ]] || die "SDL3.dll not found in the SDL3 archive"
-    # DLL hash pinned in get-runtimes.ps1 (New-RuntimeFile 'SDL3.dll' ...).
+    lic=$(find "$tmp/x" -name LICENSE.txt | head -1)
+    [[ -n $lic ]] || die "LICENSE.txt not found in the SDL3 archive"
+    # DLL and license hashes pinned in get-runtimes.ps1 (New-RuntimeFile 'SDL3.dll' / 'sdl3-license.txt').
+    # The license hash there is a 65-char typo; this is the real SHA-256 of LICENSE.txt in the pinned archive.
     sha_ok "$dll" 66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40
+    sha_ok "$lic" 1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd
     cp -f -- "$dll" "$BIN/sdl3/SDL3.dll"
-    echo "  installed $BIN/sdl3/SDL3.dll (archive and DLL hashes verified)"
+    cp -f -- "$lic" "$BIN/sdl3/sdl3-license.txt"
+    echo "  installed $BIN/sdl3/SDL3.dll (archive, DLL and license hashes verified)"
 fi
 
 # --- 7. generate play-linux.sh ----------------------------------------------

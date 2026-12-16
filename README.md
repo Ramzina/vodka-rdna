@@ -60,7 +60,9 @@ The releases are Windows builds, but on Linux they run through [GE-Proton](https
    bash scripts/vodka-rdna-linux-setup.sh /path/to/Vodka-Rnda-win64
    ```
 
-   (from a release it is inside the zip; from the repository, copy it out or run it by path). It downloads GE-Proton 11-19 — SHA-512 pinned in the script, from [GloriousEggroll/proton-ge-custom](https://github.com/GloriousEggroll/proton-ge-custom) — into `~/.vodka-rndata/`, creates the Wine prefix there, installs the verified Microsoft SDK `d3dcompiler_47.dll` beside `vodka.exe`, fetches VODKA's replacement shaders (each file checked against the pinned `scripts/shader-pack.sha256`, the same list `get-runtimes.ps1` uses), AMD FidelityFX and Intel XeSS (SHA-256 pinned, matching `get-runtimes.ps1`), and optionally SDL3 (archive, DLL and license hashes pinned). It then writes a ready-to-run `play-linux.sh` into the release folder.
+   (from a release it is inside the zip; from the repository, copy it out or run it by path). It downloads GE-Proton 11-19 — SHA-512 pinned in the script, from [GloriousEggroll/proton-ge-custom](https://github.com/GloriousEggroll/proton-ge-custom) — into `~/.vodka-rndata/`, creates the Wine prefix there, installs the verified Microsoft SDK `d3dcompiler_47.dll` beside `vodka.exe`, fetches VODKA's replacement shaders (each file checked against the pinned `scripts/shader-pack.sha256`, the same list `get-runtimes.ps1` uses), AMD FidelityFX and Intel XeSS (SHA-256 pinned, matching `get-runtimes.ps1`; the XeSS DLLs go into `xess/` beside `vodka.exe`, where the game looks for them), and optionally SDL3 (archive, DLL and license hashes pinned). It then writes a ready-to-run `play-linux.sh` into the release folder.
+
+   **Shaders:** the script installs only the files pinned in `scripts/shader-pack.sha256`, taken from the latest [skuza-oss/vodka](https://github.com/skuza-oss/vodka) release — pinning is deliberate, since these are DXIL files the game loads. If upstream ships new shaders and setup stops with "pinned shader … missing/differs", update that file to match the current release and re-run.
 3. **Play:**
 
    ```bash
