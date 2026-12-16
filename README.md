@@ -47,6 +47,30 @@ Upscaling, frame generation and the other settings are in the in-game **F10** me
 
 **If something goes wrong**, open an [issue](https://github.com/VGLALALA/vodka-rdna/issues) with your card, driver version and `crashes.log` from the title's folder in that `data` folder.
 
+## Linux (via GE-Proton)
+
+The releases are Windows builds, but on Linux they run through [GE-Proton](https://github.com/GloriousEggroll/proton-ge-custom) — Wine, vkd3d-proton and DXVK in one package — started the way `play.ps1` starts them on Windows: the CLI path only, no PowerShell, no launcher UI.
+
+**Status:** tested on an RX 7900 XT (RDNA 3, CachyOS): the game starts, compiles its shaders and runs. Experimental; other cards and distros are untested. See [issue #103](https://github.com/VGLALALA/vodka-rdna/issues/103) for known RADV rendering issues on v1.4.x.
+
+1. **Download and extract** the same `vodka-rdna-win64.zip` as in the Quick start above.
+2. **Run the setup script once:**
+
+   ```bash
+   bash scripts/vodka-rdna-linux-setup.sh /path/to/Vodka-Rnda-win64
+   ```
+
+   (from a release it is inside the zip; from the repository, copy it out or run it by path). It downloads GE-Proton 11-19 — SHA-512 pinned in the script, from [GloriousEggroll/proton-ge-custom](https://github.com/GloriousEggroll/proton-ge-custom) — into `~/.vodka-rndata/`, creates the Wine prefix there, installs the verified Microsoft SDK `d3dcompiler_47.dll` beside `vodka.exe`, fetches VODKA's replacement shaders (each file checked against the pinned `scripts/shader-pack.sha256`, the same list `get-runtimes.ps1` uses), AMD FidelityFX and Intel XeSS (SHA-256 pinned, matching `get-runtimes.ps1`), and optionally SDL3 (archive, DLL and license hashes pinned). It then writes a ready-to-run `play-linux.sh` into the release folder.
+3. **Play:**
+
+   ```bash
+   /path/to/Vodka-Rnda-win64/play-linux.sh /path/to/your-game-folder series-x
+   ```
+
+   The first start compiles shaders and pipelines at the start screen (10 to 25 minutes; if it closes during that, run it again — what compiled is kept). Later starts take under a minute.
+
+**Options:** `series-s` for cards with 8 GB of memory; `LARP_RESOLUTION=1920x1080 LARP_FRAME_RATE=60 ./play-linux.sh ...`; `LARP_GUARD_MESH_INDIRECT=1 ./play-linux.sh ...` to enable the indirect-mesh guard (opt-in, off by default — see [crates/larp-gpu/src/indirect.rs](crates/larp-gpu/src/indirect.rs)); `--with-sdl` at setup time for SDL3 controller support. Saves and settings follow the same rule as Windows (a `data` folder beside the game's exe, else `~/.vodka-rndata/data`); caches go to `~/.vodka-rndata/cache`.
+
 ## Community
 
 - Discord: [discord.gg/UbvZsSkxz](https://discord.gg/UbvZsSkxz)
